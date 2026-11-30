@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import DashboardTableLoading from '../../componets/dashboard/DashboardTableLoading';
 import { Department } from '../../types/global';
-import { formatShortDate, getDepartmentColor } from '../../lib/utils/attendance-utils';
+import { formatShortDate, getDepartmentColor, getTodayDateForApi } from '../../lib/utils/attendance-utils';
 
 interface StudentAnalytics {
   studentId: string;
@@ -17,6 +17,7 @@ interface StudentAnalytics {
   excused: number;
   late: number;
   attendanceRate: number;
+  benchmarkStatus: 'pass' | 'below-benchmark' | 'pending';
 }
 
 interface DepartmentStats {
@@ -28,6 +29,7 @@ interface DepartmentStats {
 
 interface AnalyticsData {
   department: Department;
+  benchmark: { passPercentage: number; startDate: string };
   statistics: DepartmentStats;
   students: StudentAnalytics[];
   dateRange: {
@@ -62,7 +64,7 @@ export default function StudentAnalyticsClient({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(serverError || '');
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterStatus, setFilterStatus] = useState<'all' | 'at-risk' | 'excellent'>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'below-benchmark' | 'pass'>('all');
 
   const handleDepartmentChange = async (dept: Department) => {
     setData(null);
@@ -78,11 +80,8 @@ export default function StudentAnalyticsClient({
         cache: 'no-store',
       });
       
-      if (!response.ok) {
-        throw new Error('Failed to fetch department analytics');
-      }
-      
       const result = await response.json();
+      if (!response.ok) throw new Error(result.message || 'Failed to fetch department analytics');
       console.log('Department analytics result:', result);
       setData(result.data);
       setIsLoading(false);
@@ -95,7 +94,7 @@ export default function StudentAnalyticsClient({
     } catch(err) {
       console.error('Error fetching department analytics:', err);
       setIsLoading(false);
-      setError('Failed to load analytics data. Please try again.');
+      setError(err instanceof Error ? err.message : 'Failed to load analytics data. Please try again.');
     }
   };
 
@@ -123,11 +122,8 @@ export default function StudentAnalyticsClient({
         cache: 'no-store',
       });
       
-      if (!response.ok) {
-        throw new Error('Failed to fetch department analytics');
-      }
-      
       const result = await response.json();
+      if (!response.ok) throw new Error(result.message || 'Failed to fetch department analytics');
       console.log('Analytics result with dates:', result);
       
       setData(result.data);
@@ -143,7 +139,7 @@ export default function StudentAnalyticsClient({
     } catch (err) {
       console.error('Error fetching analytics with date filter:', err);
       setIsLoading(false);
-      setError('Failed to load analytics data. Please try again.');
+      setError(err instanceof Error ? err.message : 'Failed to load analytics data. Please try again.');
     }
   };
 
@@ -197,21 +193,20 @@ export default function StudentAnalyticsClient({
     // Status filter
     const matchesStatus = 
       filterStatus === 'all' ||
-      (filterStatus === 'at-risk' && student.attendanceRate < 79) ||
-      (filterStatus === 'excellent' && student.attendanceRate >= 80);
+      student.benchmarkStatus === filterStatus;
     
     return matchesSearch && matchesStatus;
   });
 
-  const getAttendanceColor = (rate: number) => {
-    if (rate >= 90) return 'text-green-600';
-    if (rate >= 75) return 'text-yellow-600';
+  const getAttendanceColor = (status: StudentAnalytics['benchmarkStatus']) => {
+    if (status === 'pending') return 'text-gray-500';
+    if (status === 'pass') return 'text-green-600';
     return 'text-red-600';
   };
 
-  const getAttendanceBadge = (rate: number) => {
-    if (rate >= 90) return 'bg-green-100 text-green-800';
-    if (rate >= 75) return 'bg-yellow-100 text-yellow-800';
+  const getAttendanceBadge = (status: StudentAnalytics['benchmarkStatus']) => {
+    if (status === 'pending') return 'bg-gray-100 text-gray-600';
+    if (status === 'pass') return 'bg-green-100 text-green-800';
     return 'bg-red-100 text-red-800';
   };
 
@@ -222,6 +217,9 @@ export default function StudentAnalyticsClient({
       <div className="mb-8">
         <h2 className="mb-2 text-xl font-bold text-[#0d2818]">Department Overview</h2>
         <p className="text-gray-600">Track and analyze student attendance patterns</p>
+        {data?.benchmark && <p className="mt-2 text-sm text-gray-600">
+          Pass benchmark: {data.benchmark.passPercentage}% attendance, starting {formatShortDate(`${data.benchmark.startDate}T12:00:00+01:00`)}. Only completed class sessions count.
+        </p>}
       </div>
 
       {/* Department Selection */}
@@ -277,6 +275,8 @@ export default function StudentAnalyticsClient({
                 <input
                   type="date"
                   value={startDate}
+                  min={data?.benchmark?.startDate}
+                  max={getTodayDateForApi()}
                   onChange={(e) => setStartDate(e.target.value)}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                 />
@@ -288,6 +288,8 @@ export default function StudentAnalyticsClient({
                 <input
                   type="date"
                   value={endDate}
+                  min={startDate || data?.benchmark?.startDate}
+                  max={getTodayDateForApi()}
                   onChange={(e) => setEndDate(e.target.value)}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                 />
@@ -363,7 +365,7 @@ export default function StudentAnalyticsClient({
               <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm text-gray-600 mb-1">At Risk</p>
+                    <p className="text-sm text-gray-600 mb-1">Below {data.benchmark?.passPercentage ?? 70}% benchmark</p>
                     <p className="text-3xl font-bold text-red-600">{data.statistics.atRiskStudents}</p>
                   </div>
                   <div className="h-12 w-12 bg-red-100 rounded-lg flex items-center justify-center">
@@ -405,24 +407,24 @@ export default function StudentAnalyticsClient({
                   All Students
                 </button>
                 <button
-                  onClick={() => setFilterStatus('at-risk')}
+                  onClick={() => setFilterStatus('below-benchmark')}
                   className={`px-4 py-2 rounded-lg transition-colors ${
-                    filterStatus === 'at-risk'
+                    filterStatus === 'below-benchmark'
                       ? 'bg-red-600 text-white'
                       : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
                   }`}
                 >
-                  At Risk (&lt;79%)
+                  Below benchmark (&lt;{data?.benchmark?.passPercentage ?? 70}%)
                 </button>
                 <button
-                  onClick={() => setFilterStatus('excellent')}
+                  onClick={() => setFilterStatus('pass')}
                   className={`px-4 py-2 rounded-lg transition-colors ${
-                    filterStatus === 'excellent'
+                    filterStatus === 'pass'
                       ? 'bg-green-600 text-white'
                       : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
                   }`}
                 >
-                  Excellent (≥80%)
+                  Pass (≥{data?.benchmark?.passPercentage ?? 70}%)
                 </button>
               </div>
 
@@ -513,12 +515,11 @@ export default function StudentAnalyticsClient({
                         </td>
                         <td className="px-6 py-4 text-center">
                           <div className="flex flex-col items-center">
-                            <span className={`text-lg font-bold ${getAttendanceColor(student.attendanceRate)}`}>
-                              {student.attendanceRate.toFixed(1)}%
+                            <span className={`text-lg font-bold ${getAttendanceColor(student.benchmarkStatus)}`}>
+                              {student.benchmarkStatus === 'pending' ? '—' : `${student.attendanceRate.toFixed(1)}%`}
                             </span>
-                            <span className={`mt-1 inline-flex px-2 py-0.5 text-xs font-medium rounded-full ${getAttendanceBadge(student.attendanceRate)}`}>
-                              {student.attendanceRate >= 90 ? 'Excellent' : 
-                               student.attendanceRate >= 75 ? 'Good' : 'At Risk'}
+                            <span className={`mt-1 inline-flex px-2 py-0.5 text-xs font-medium rounded-full ${getAttendanceBadge(student.benchmarkStatus)}`}>
+                              {student.benchmarkStatus === 'pending' ? 'No classes yet' : student.benchmarkStatus === 'pass' ? 'Pass' : 'Below benchmark'}
                             </span>
                           </div>
                         </td>

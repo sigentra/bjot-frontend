@@ -14,7 +14,6 @@ import {
   Clock3,
   Fingerprint,
   GraduationCap,
-  ListChecks,
   Plus,
   RefreshCw,
 } from "lucide-react";
@@ -68,24 +67,25 @@ export default function DailyDashboardClient({
     Commercial: true,
   });
 
-  const loadSessions = useCallback(async () => {
+  const loadSessionsForDate = useCallback(async (date: string) => {
     setLoading(true);
     setError("");
     try {
-      const response = await adminApi.getSessionsForDate(selectedDate);
+      const response = await adminApi.getSessionsForDate(date);
       setSessions(response);
     } catch (reason: any) {
       setError(reason.message || "Unable to load attendance sessions");
     } finally {
       setLoading(false);
     }
-  }, [selectedDate]);
-  useEffect(() => {
-    if (selectedDate !== initialDate) {
-      loadSessions();
-      router.push("/attendance?date=" + selectedDate);
-    }
-  }, [selectedDate, initialDate, loadSessions, router]);
+  }, []);
+  const loadSessions = useCallback(() => loadSessionsForDate(selectedDate), [selectedDate, loadSessionsForDate]);
+  const changeDate = (date: string) => {
+    if (!date) return;
+    setSelectedDate(date);
+    void loadSessionsForDate(date);
+    router.push("/attendance?date=" + date);
+  };
   useEffect(() => {
     const timer = setInterval(loadSessions, 300000);
     return () => clearInterval(timer);
@@ -95,6 +95,15 @@ export default function DailyDashboardClient({
     () => departments.flatMap((department) => sessions[department] || []),
     [sessions],
   );
+  useEffect(() => {
+    const deadlines = allSessions
+      .filter((session) => session.status === 'scheduled' || session.status === 'ongoing')
+      .map((session) => Date.parse(session.autoClosesAt || session.expiresAt || ''))
+      .filter(Number.isFinite);
+    if (!deadlines.length) return;
+    const timer = setTimeout(() => void loadSessions(), Math.max(0, Math.min(...deadlines) - Date.now()) + 100);
+    return () => clearTimeout(timer);
+  }, [allSessions, loadSessions]);
   const totalStudents = allSessions.reduce(
     (sum, session) => sum + session.totalStudents,
     0,
@@ -138,7 +147,7 @@ export default function DailyDashboardClient({
   const shiftDay = (delta: number) => {
     const date = new Date(selectedDate + "T12:00:00");
     date.setDate(date.getDate() + delta);
-    setSelectedDate(`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`);
+    changeDate(`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`);
   };
 
   return (
@@ -213,7 +222,7 @@ export default function DailyDashboardClient({
               <input
                 type="date"
                 value={selectedDate}
-                onChange={(event) => setSelectedDate(event.target.value)}
+                onChange={(event) => changeDate(event.target.value)}
                 className="w-[150px] bg-transparent text-xs font-semibold text-[#15271f] outline-none"
               />
             </label>
@@ -321,7 +330,7 @@ export default function DailyDashboardClient({
                 Roll call locking policy
               </h2>
               <p className="mt-2 text-xs leading-5 text-white/70">
-                Attendance sessions lock automatically after the lecture window.
+                Sessions end three hours after creation. Shorter attendance windows close earlier.
                 Late records require proctor authorization.
               </p>
               <div className="mt-4 border-t border-white/10 pt-3 text-[10px] text-white/60">

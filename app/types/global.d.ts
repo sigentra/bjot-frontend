@@ -213,6 +213,8 @@ export interface AttendanceSession {
   absentCount: number;
   createdBy: string;
   createdAt: string;
+  expiresAt?: string;
+  autoClosesAt?: string;
   updatedAt: string;
 }
 

@@ -5,11 +5,10 @@ import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import DashboardTableLoading from '../../../componets/dashboard/DashboardTableLoading';
 import { adminApi } from '../../../lib/api/attendance-client';
-import { SessionAttendanceData, AttendanceRecord, Student } from '../../../types/global';
+import { SessionAttendanceData, Student } from '../../../types/global';
 import {
   formatTime,
   formatDate,
-  formatShortDate,
   getStatusColor,
   getDepartmentColor,
 } from '../../..//lib/utils/attendance-utils';
@@ -49,12 +48,19 @@ export default function SessionDetailsClient({
   useEffect(() => {
     const interval = setInterval(() => {
       loadSessionData();
-    }, 300000); // Refresh every 30 seconds
+    }, 300000);
 
     return () => clearInterval(interval);
   }, [sessionId, loadSessionData]);
-
-  
+  const autoClosesAt = data?.session.autoClosesAt || data?.session.expiresAt;
+  const sessionStatus = data?.session.status;
+  useEffect(() => {
+    if (!autoClosesAt || !['scheduled', 'ongoing'].includes(sessionStatus || '')) return;
+    const deadline = Date.parse(autoClosesAt);
+    if (!Number.isFinite(deadline)) return;
+    const timer = setTimeout(() => void loadSessionData(), Math.max(0, deadline - Date.now()) + 100);
+    return () => clearTimeout(timer);
+  }, [autoClosesAt, sessionStatus, loadSessionData]);
 
   const handleMarkAttendance = async (studentId: string, status: 'present' | 'absent' | 'excused') => {
     try {
