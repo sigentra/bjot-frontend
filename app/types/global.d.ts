@@ -192,7 +192,7 @@ export interface AttendanceWindow {
 }
 
 export interface WindowHistory {
-  action: 'opened' | 'closed';
+  action: 'opened' | 'closed' | 'restarted';
   timestamp: string;
   admin?: string;
 }

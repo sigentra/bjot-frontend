@@ -4,7 +4,7 @@ export async function PATCH(request: Request, { params }: {
   params: Promise<{ sessionId: string; status: string }>;
 }) {
   const { sessionId, status } = await params;
-  if (status !== 'open' && status !== 'close') {
+  if (!['open', 'close', 'restart'].includes(status)) {
     return Response.json({ message: 'Invalid attendance action' }, { status: 400 });
   }
   try {

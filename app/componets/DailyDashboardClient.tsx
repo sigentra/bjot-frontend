@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { adminApi } from "../lib/api/attendance-client";
 import { AttendanceSession, Department } from "../types/global";
-import { formatDate, formatTime } from "../lib/utils/attendance-utils";
+import { formatDate, formatTime, getTodayDateForApi } from "../lib/utils/attendance-utils";
 
 interface Props {
   initialSessions: Record<Department, AttendanceSession[]> | null;
@@ -61,6 +61,7 @@ export default function DailyDashboardClient({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(initialError || "");
   const [notice, setNotice] = useState("");
+  const [restartingSessionId, setRestartingSessionId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<Department, boolean>>({
     Sciences: true,
     Arts: true,
@@ -142,6 +143,21 @@ export default function DailyDashboardClient({
       loadSessions();
     } catch (reason: any) {
       setError(reason.message || "Could not update roll call");
+    }
+  };
+  const restartSession = async (session: AttendanceSession) => {
+    if (restartingSessionId) return;
+    setRestartingSessionId(session._id);
+    setError("");
+    setNotice("");
+    try {
+      await adminApi.restartAttendanceSession(session._id);
+      setNotice(`Fresh three-hour session started for ${session.questionSetTitle} (${session.department}). Existing attendance records are kept.`);
+      await loadSessions();
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Could not start a fresh session");
+    } finally {
+      setRestartingSessionId(null);
     }
   };
   const shiftDay = (delta: number) => {
@@ -286,6 +302,8 @@ export default function DailyDashboardClient({
                   }
                   onCreate={() => createSessions(department)}
                   onWindow={toggleWindow}
+                  onRestart={restartSession}
+                  restartingSessionId={restartingSessionId}
                   onDetails={(id) => router.push("/attendance/sessions/" + id)}
                 />
               ))
@@ -390,6 +408,8 @@ function DepartmentPanel({
   onToggle,
   onCreate,
   onWindow,
+  onRestart,
+  restartingSessionId,
   onDetails,
 }: {
   department: Department;
@@ -398,6 +418,8 @@ function DepartmentPanel({
   onToggle: () => void;
   onCreate: () => void;
   onWindow: (session: AttendanceSession) => void;
+  onRestart: (session: AttendanceSession) => Promise<void>;
+  restartingSessionId: string | null;
   onDetails: (id: string) => void;
 }) {
   const heading = labels[department];
@@ -446,6 +468,8 @@ function DepartmentPanel({
                 key={session._id}
                 session={session}
                 onWindow={onWindow}
+                onRestart={onRestart}
+                restartingSessionId={restartingSessionId}
                 onDetails={onDetails}
               />
             ))
@@ -462,10 +486,14 @@ function DepartmentPanel({
 function SessionRow({
   session,
   onWindow,
+  onRestart,
+  restartingSessionId,
   onDetails,
 }: {
   session: AttendanceSession;
   onWindow: (session: AttendanceSession) => void;
+  onRestart: (session: AttendanceSession) => Promise<void>;
+  restartingSessionId: string | null;
   onDetails: (id: string) => void;
 }) {
   const rate = session.totalStudents
@@ -473,6 +501,8 @@ function SessionRow({
     : 0;
   const active =
     session.attendanceWindow?.isOpen || session.status === "ongoing";
+  const completed = session.status === "completed" || session.status === "cancelled";
+  const canRestart = completed && session.date.slice(0, 10) === getTodayDateForApi();
   return (
     <article className="grid gap-3 p-4 md:grid-cols-[minmax(0,1fr)_120px_auto] md:items-center">
       <div>
@@ -519,7 +549,16 @@ function SessionRow({
         </p>
       </div>
       <div className="flex justify-start gap-2 md:justify-end">
-        {session.status === "completed" ? (
+        {canRestart && (
+          <button
+            onClick={() => void onRestart(session)}
+            disabled={restartingSessionId !== null}
+            className="rounded-lg bg-[#004b37] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+          >
+            {restartingSessionId === session._id ? "Starting…" : "Start fresh session"}
+          </button>
+        )}
+        {completed ? (
           <button
             onClick={() => onDetails(session._id)}
             className="rounded-lg bg-[#eff2f1] px-3 py-2 text-xs font-semibold text-[#30453a]"

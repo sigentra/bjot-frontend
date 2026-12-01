@@ -160,6 +160,15 @@ export const adminApi = {
     return data;
   },
 
+  async restartAttendanceSession(sessionId: string) {
+    const response = await fetch(`/api/attendance/sessions/s/${encodeURIComponent(sessionId)}/restart`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message || 'Failed to start a fresh attendance session');
+    return result;
+  },
+
   // Attendance Records
   async getSessionAttendance(sessionId: string) {
     const res = await fetch(`/api/attendance/sessions/s/${sessionId}/attendance`);
