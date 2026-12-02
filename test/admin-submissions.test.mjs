@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AdminSubmissionsError, fetchAllAdminSubmissions, formatExamTime, isLeaderboardSubmission, leaderboardSubjectKey, leaderboardSubjects, normalizeAdminQuizzes, normalizeAdminSubmission } from '../app/lib/admin-submissions.ts';
+import { AdminSubmissionsError, fetchAllAdminSubmissions, formatExamTime, formatLeaderboardMarks, isLeaderboardSubmission, leaderboardSubjectAverages, leaderboardSubjectKey, leaderboardSubjects, normalizeAdminQuizzes, normalizeAdminSubmission } from '../app/lib/admin-submissions.ts';
 
 const assigned = { id: 'submission-1', quizId: 'quiz-1', quiz: { id: 'quiz-1', title: 'Assigned mock' },
   quizTakerId: 'student-1', quizTaker: { id: 'student-1', name: 'Student', accessCode: 'ABC123456' },
@@ -100,4 +100,26 @@ test('historical scores without a subject ID never combine unrelated exams by se
   assert.notEqual(leaderboardSubjectKey(score, 'english-exam'), leaderboardSubjectKey(score, 'physics-exam'));
   const row = normalizeAdminSubmission({ ...assigned, questionSetSubmissions: [score] });
   assert.deepEqual(leaderboardSubjects([row]).map((subject) => subject.title), ['Unknown subject']);
+});
+
+test('leaderboard marks scale percentages to /100 and /400 without changing the earned result', () => {
+  assert.equal(formatLeaderboardMarks(98.75, 400), '395/400');
+  assert.equal(formatLeaderboardMarks(95, 100), '95/100');
+  assert.equal(formatLeaderboardMarks(0, 100), '0/100');
+  assert.equal(formatLeaderboardMarks(100, 400), '400/400');
+  assert.equal(formatLeaderboardMarks(66.666666, 100), '66.7/100');
+});
+
+test('subject columns average normalized marks across exams, keep zero scores, and omit subjects not taken', () => {
+  const rows = [normalizeAdminSubmission({ ...assigned, questionSetSubmissions: [
+    { questionSetOrder: 1, questionSetId: 'english', score: 19, percentage: 95 },
+    { questionSetOrder: 2, questionSetId: 'physics', score: 0, percentage: 0 },
+  ] }), normalizeAdminSubmission({ ...assigned, id: 'second-exam', quiz: { id: 'quiz-2', title: 'Second mock' }, questionSetSubmissions: [
+    { questionSetOrder: 4, questionSetId: 'english', score: 45, percentage: 90 },
+    { questionSetOrder: 1, questionSetId: 'biology', score: 20, percentage: 100 },
+  ] })];
+  const scores = leaderboardSubjectAverages(rows);
+  assert.deepEqual(scores, { 'subject:english': 92.5, 'subject:physics': 0, 'subject:biology': 100 });
+  assert.equal(formatLeaderboardMarks(scores['subject:english'], 100), '92.5/100');
+  assert.equal(scores['subject:chemistry'], undefined);
 });

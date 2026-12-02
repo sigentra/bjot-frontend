@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useState } from "react";
 import DashboardTableLoading from "../componets/dashboard/DashboardTableLoading";
 import DashboardContentLoading from "../componets/dashboard/DashboardContentLoading";
-import { formatExamTime, isLeaderboardSubmission, leaderboardSubjectKey, leaderboardSubjects, normalizeAdminQuizzes, type AdminSubmission } from '../lib/admin-submissions';
+import { formatExamTime, formatLeaderboardMarks, isLeaderboardSubmission, leaderboardSubjectAverages, leaderboardSubjectKey, leaderboardSubjects, normalizeAdminQuizzes, type AdminSubmission } from '../lib/admin-submissions';
 import {
   Award,
   ChevronUp,
@@ -24,7 +24,8 @@ type Entry = {
   source: 'assigned' | 'public';
   rank: number;
   name: string;
-  accessCode: string;
+  subjectScores: Record<string, number>;
+  attempts: AdminSubmission[];
   averageScore: number;
   totalQuizzes: number;
   totalPoints: number;
@@ -104,8 +105,8 @@ export default function LeaderboardClient() {
     };
   }, []);
 
-  const scopedSubmissions = useMemo(() => {
-    const completed = submissions.filter(isLeaderboardSubmission);
+  const scopedAttempts = useMemo(() => {
+    const completed = submissions.filter((submission) => submission.status !== 'in-progress' && submission.totalPoints > 0);
     let list =
       view === "exam" && exam
         ? completed.filter((item) => item.quizId?._id === exam)
@@ -120,8 +121,23 @@ export default function LeaderboardClient() {
     return list;
   }, [submissions, view, exam, range]);
 
+  const scopedSubmissions = useMemo(() => scopedAttempts.filter(isLeaderboardSubmission), [scopedAttempts]);
+
   const subjects = useMemo(() => leaderboardSubjects(scopedSubmissions), [scopedSubmissions]);
   const subject = subjects.some((item) => item.id === selectedSubject) ? selectedSubject : null;
+
+  const attemptsByStudent = useMemo(() => {
+    const people = new Map<string, AdminSubmission[]>();
+    for (const attempt of scopedAttempts) {
+      if (subject !== null && !attempt.questionSetSubmissions?.some((set) => leaderboardSubjectKey(set, attempt.quizId._id) === subject)) continue;
+      const studentId = attempt.quizTakerId._id;
+      if (!people.has(studentId)) people.set(studentId, []);
+      people.get(studentId)!.push(attempt);
+    }
+    for (const attempts of people.values()) attempts.sort((a, b) =>
+      (Date.parse(b.submittedAt) || 0) - (Date.parse(a.submittedAt) || 0) || a._id.localeCompare(b._id));
+    return people;
+  }, [scopedAttempts, subject]);
 
   const entries = useMemo<Entry[]>(() => {
     const people = new Map<string, any>();
@@ -133,14 +149,15 @@ export default function LeaderboardClient() {
           id: taker._id,
           source: item.source,
           name: taker.name || taker.email || "Candidate",
-          accessCode: taker.accessCode,
           total: 0,
           count: 0,
           points: 0,
           subjects: [],
+          submissions: [],
           examTimes: [],
         });
       const candidate = people.get(taker._id);
+      candidate.submissions.push(item);
       candidate.total += item.percentage || 0;
       candidate.count += 1;
       candidate.points += Math.round((item.score / item.totalPoints) * 400);
@@ -163,7 +180,8 @@ export default function LeaderboardClient() {
           id: candidate.id,
           source: candidate.source,
           name: candidate.name,
-          accessCode: candidate.accessCode,
+          subjectScores: leaderboardSubjectAverages(candidate.submissions),
+          attempts: attemptsByStudent.get(candidate.id) || [],
           averageScore: candidate.total / candidate.count,
           totalQuizzes: candidate.count,
           totalPoints: candidate.points,
@@ -172,7 +190,7 @@ export default function LeaderboardClient() {
         };
         if (subject !== null && candidate.subjects.length)
           item.subject = {
-            best: Math.max(...candidate.subjects.map((set: any) => set.score)),
+            best: Math.max(...candidate.subjects.map((set: any) => set.percentage)),
             average:
               candidate.subjects.reduce(
                 (total: number, set: any) => total + set.percentage,
@@ -190,12 +208,11 @@ export default function LeaderboardClient() {
       )
       .slice(0, 50)
       .map((item, index) => ({ ...item, rank: index + 1 }));
-  }, [scopedSubmissions, subject]);
+  }, [scopedSubmissions, subject, attemptsByStudent]);
 
   const visible = entries.filter(
     (item) =>
-      item.name.toLowerCase().includes(search.toLowerCase()) ||
-      item.accessCode?.toLowerCase().includes(search.toLowerCase()),
+      item.name.toLowerCase().includes(search.toLowerCase()),
   );
   const average = entries.length
     ? entries.reduce((sum, item) => sum + item.averageScore, 0) / entries.length
@@ -340,7 +357,7 @@ export default function LeaderboardClient() {
                 {subject !== null
                   ? "best subject score"
                   : "average score across submitted exams"}
-                .
+                . Subject marks are out of 100{view === 'global' || !exam ? ' and averaged across submitted exams' : '; multiple attempts are averaged'}.
               </p>
             </div>
             <div className="flex gap-2">
@@ -349,7 +366,8 @@ export default function LeaderboardClient() {
                 <input
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search candidate or code…"
+                  placeholder="Search candidate…"
+                  aria-label="Search candidate"
                   className="w-56 rounded-lg border border-slate-200 py-2 pl-8 pr-3 text-xs outline-none focus:border-[#004b37]"
                 />
               </label>
@@ -368,10 +386,14 @@ export default function LeaderboardClient() {
                 <tr>
                   <th className="px-5 py-3">Rank</th>
                   <th className="px-4 py-3">Candidate / student</th>
-                  <th className="px-4 py-3">Average score</th>
+                  <th className="px-4 py-3">Average score / {subject === null ? '400' : '100'}</th>
+                  {subjects.filter((column) => subject === null || column.id === subject).map((column) => (
+                    <th key={column.id} className="px-4 py-3 whitespace-nowrap">{column.title} / 100</th>
+                  ))}
                   <th className="px-4 py-3">Exams taken</th>
+                  <th className="px-4 py-3">Attempt scores</th>
                   <th className="px-4 py-3">Time taken</th>
-                  <th className="px-4 py-3">Total points</th>
+                  <th className="px-4 py-3">{subject === null ? 'Total points' : 'Best score / 100'}</th>
                   <th className="px-5 py-3 text-right">Status</th>
                 </tr>
               </thead>
@@ -399,7 +421,7 @@ export default function LeaderboardClient() {
                               {nameOf(item.name)}
                             </p>
                             <p className="text-[11px] text-slate-500">
-                              {item.source === 'public' ? 'Public mock' : item.accessCode || "No access code"}
+                              {item.source === 'public' ? 'Public mock' : 'Assigned mock'}
                             </p>
                           </div>
                         </div>
@@ -408,32 +430,32 @@ export default function LeaderboardClient() {
                         <span
                           className={`rounded px-2 py-1 text-xs font-bold ${scoreStyle(score)}`}
                         >
-                          {score.toFixed(1)}%
+                          {formatLeaderboardMarks(score, subject === null ? 400 : 100)}
                         </span>
+                        <p className="mt-1 text-[11px] text-slate-500">{score.toFixed(1)}%</p>
                       </td>
+                      {subjects.filter((column) => subject === null || column.id === subject).map((column) => (
+                        <td key={column.id} className="px-4 py-3.5 text-xs font-semibold text-slate-700 whitespace-nowrap">
+                          {item.subjectScores[column.id] === undefined ? <span aria-label="Subject not taken">—</span> : formatLeaderboardMarks(item.subjectScores[column.id], 100)}
+                        </td>
+                      ))}
                       <td className="px-4 py-3.5 text-sm text-slate-700">
                         {subject !== null
                           ? item.subject?.attempts || 0
                           : item.totalQuizzes}
                       </td>
+                      <td className="px-4 py-3.5 align-top">
+                        <AttemptScores attempts={item.attempts} subject={subject} />
+                      </td>
                       <td className="px-4 py-3.5 text-sm text-slate-700">
                         <p className="whitespace-nowrap font-semibold">{formatExamTime(item.averageTimeTaken)}</p>
                         {item.examTimes.length > 1 && <>
                           <p className="mt-0.5 text-[10px] text-slate-500">Average exam time</p>
-                          <details className="mt-1 text-xs">
-                            <summary className="cursor-pointer font-medium text-[#004b37]">Exam times</summary>
-                            <ul className="mt-2 space-y-2">
-                              {item.examTimes.map((exam) => <li key={exam.id}>
-                                <span className="block text-slate-500">{exam.title}</span>
-                                <span className="whitespace-nowrap font-medium">{formatExamTime(exam.seconds)}</span>
-                              </li>)}
-                            </ul>
-                          </details>
                         </>}
                       </td>
                       <td className="px-4 py-3.5 text-sm font-bold text-[#a23d00]">
                         {subject !== null
-                          ? item.subject?.best || 0
+                          ? formatLeaderboardMarks(item.subject?.best || 0, 100)
                           : item.totalPoints.toLocaleString()}
                       </td>
                       <td className="px-5 py-3.5 text-right">
@@ -456,6 +478,39 @@ export default function LeaderboardClient() {
         </section>
       </div>
     </main>
+  );
+}
+
+function AttemptScores({ attempts, subject }: { attempts: AdminSubmission[]; subject: string | null }) {
+  return (
+    <details className="min-w-[230px] text-xs">
+      <summary className="cursor-pointer font-semibold text-[#004b37]">
+        View {attempts.length} attempt{attempts.length === 1 ? '' : 's'}
+      </summary>
+      <ol className="mt-3 space-y-3" aria-label="Individual attempt scores">
+        {attempts.map((attempt, index) => {
+          const subjectScores = (attempt.questionSetSubmissions || []).filter((set) => subject === null || leaderboardSubjectKey(set, attempt.quizId._id) === subject);
+          const percentage = subject === null ? attempt.percentage : subjectScores[0]?.percentage ?? 0;
+          const submittedAt = Date.parse(attempt.submittedAt);
+          return <li key={attempt._id} className="rounded-lg border border-[#dce5df] bg-[#f9fbfa] p-3">
+            <p className="font-bold text-[#14251e]">Attempt {attempts.length - index} · {attempt.quizId.settings.title}</p>
+            <p className="mt-1 text-[11px] text-slate-500">
+              {Number.isFinite(submittedAt) ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Lagos' }).format(submittedAt) + ' (Lagos)' : 'Submission date unavailable'}
+            </p>
+            <p className="mt-2 font-bold text-[#004b37]">{formatLeaderboardMarks(percentage, subject === null ? 400 : 100)} · {percentage.toFixed(1)}%</p>
+            {subject === null && <p className="mt-1 text-[11px] text-slate-500">Raw marks: {attempt.score}/{attempt.totalPoints}</p>}
+            <dl className="mt-2 space-y-1">
+              {subjectScores.map((set) => <div key={leaderboardSubjectKey(set, attempt.quizId._id)} className="flex justify-between gap-3">
+                <dt className="text-slate-500">{set.questionSetTitle || 'Unknown subject'}</dt>
+                <dd className="font-semibold text-slate-700">{formatLeaderboardMarks(set.percentage, 100)}</dd>
+              </div>)}
+            </dl>
+            <p className="mt-2 text-slate-500">Time taken: {formatExamTime(attempt.timeTaken)}</p>
+            {!isLeaderboardSubmission(attempt) && <p className="mt-2 font-medium text-[#a4440a]">Practice replay · excluded from ranking</p>}
+          </li>;
+        })}
+      </ol>
+    </details>
   );
 }
 
@@ -540,12 +595,15 @@ function Podium({
                 {nameOf(item.name)}
               </p>
               <p className="mt-1 text-[10px] text-slate-500">
-                {item.accessCode || "Verified candidate"}
+                {item.source === 'public' ? 'Public mock' : 'Assigned mock'}
               </p>
               <p className="mt-2 text-lg font-bold text-[#004b37]">
                 {subject !== null
-                  ? `${item.subject?.best || 0} pts`
-                  : `${item.averageScore.toFixed(1)}%`}
+                  ? formatLeaderboardMarks(item.subject?.best || 0, 100)
+                  : formatLeaderboardMarks(item.averageScore, 400)}
+              </p>
+              <p className="mt-1 text-[10px] text-slate-500">
+                {(subject !== null ? item.subject?.best || 0 : item.averageScore).toFixed(1)}%{subject !== null ? ' · Best score' : ' · Average score'}
               </p>
               <p className="mt-1 text-[10px] text-slate-500">
                 {item.examTimes.length > 1 ? 'Avg. exam time' : 'Exam time'}: {formatExamTime(item.averageTimeTaken)}

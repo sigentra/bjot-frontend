@@ -88,6 +88,27 @@ export function leaderboardSubjects(submissions: AdminSubmission[]): { id: strin
   return [...subjects].map(([id, title]) => ({ id, title })).sort((a, b) => a.title.localeCompare(b.title));
 }
 
+// Percentages keep marks comparable when exam subjects have different question
+// counts. Average only attempts that actually contain the subject.
+export function leaderboardSubjectAverages(submissions: AdminSubmission[]): Record<string, number> {
+  const subjects = new Map<string, { total: number; attempts: number }>();
+  for (const submission of submissions) {
+    for (const subject of submission.questionSetSubmissions || []) {
+      const key = leaderboardSubjectKey(subject, submission.quizId._id);
+      const current = subjects.get(key) || { total: 0, attempts: 0 };
+      current.total += subject.percentage;
+      current.attempts++;
+      subjects.set(key, current);
+    }
+  }
+  return Object.fromEntries([...subjects].map(([key, value]) => [key, value.total / value.attempts]));
+}
+
+export function formatLeaderboardMarks(percentage: number, maximum: 100 | 400): string {
+  const marks = Number(((percentage / 100) * maximum).toFixed(1));
+  return `${marks}/${maximum}`;
+}
+
 export class AdminSubmissionsError extends Error {
   status: number;
   constructor(message: string, status: number) {
