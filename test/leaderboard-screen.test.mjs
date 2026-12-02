@@ -8,124 +8,157 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import * as submissions from '../app/lib/admin-submissions.ts';
 
 const require = createRequire(import.meta.url);
-const source = readFileSync(new URL('../app/leaderboard/LeaderboardClient.tsx', import.meta.url), 'utf8');
-const compiled = ts.transpileModule(source, { compilerOptions: {
+const compile = (file) => ts.transpileModule(readFileSync(new URL(file, import.meta.url), 'utf8'), { compilerOptions: {
   module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX,
 } }).outputText;
-const rows = [95, 90, 0].map((percentage, index) => submissions.normalizeAdminSubmission({
-  id: `attempt-${index}`, quizId: { id: 'mock', title: 'Test mock' },
-  quizTakerId: { id: `student-${index}`, name: `Student ${index}`, accountType: 'premium', accessCode: `PRIVATE-CODE-${index}` },
-  score: percentage, totalPoints: 100, percentage, status: 'auto-graded',
-  questionSetSubmissions: [{ questionSetOrder: 1, questionSetId: 'english', questionSetTitle: 'English', score: percentage / 5, percentage },
-    ...(index === 0 ? [{ questionSetOrder: 2, questionSetId: 'physics', questionSetTitle: 'Physics', score: 0, percentage: 0 }] : [])],
-}));
+const mainCode = compile('../app/leaderboard/LeaderboardClient.tsx');
+const attemptCode = compile('../app/leaderboard/AttemptScores.tsx');
+const subjects = [{ id: 'subject:english', title: 'English' }, { id: 'subject:physics', title: 'Physics' }];
+const entries = [95, 90, 0].map((percentage, index) => ({ id: `student-${index}`, source: 'assigned', rank: index + 1,
+  name: `Student ${index}`, averageScore: percentage, totalQuizzes: 1, totalPoints: percentage * 4,
+  timeCount: 1, averageTimeTaken: 125, subjectScores: { 'subject:english': percentage, ...(index === 0 ? { 'subject:physics': 0 } : {}) },
+  subject: { best: percentage, average: percentage, attempts: 1 } }));
 
-function render(selectedSubject = null, records = rows, { view = 'global', exam = '', range = 'all', cohort = 'premium' } = {}) {
-  const states = [false, records, '', [], view, exam, selectedSubject, range, '', cohort];
+function harness(code, initial, fetcher = () => { throw new Error('Unexpected fetch'); }) {
+  const states = [...initial];
   let next = 0;
+  const effects = [];
   const exports = {};
-  new Function('require', 'exports', compiled)((name) => {
-    if (name === 'react') return { ...React, useEffect() {}, useMemo: (compute) => compute(), useState: () => [states[next++], () => {}] };
+  new Function('require', 'exports', 'fetch', code)((name) => {
+    if (name === 'react') return { ...React, useEffect: (effect) => effects.push(effect), useState: (initialValue) => {
+      const index = next++;
+      if (!(index in states)) states[index] = initialValue;
+      return [states[index], (value) => { states[index] = typeof value === 'function' ? value(states[index]) : value; }];
+    } };
     if (name === '../lib/admin-submissions') return submissions;
-    if (name.includes('/dashboard/')) return { default: () => null };
+    if (name === './AttemptScores') return { default: () => React.createElement('details', null, React.createElement('summary', null, 'View attempts')) };
+    if (name.includes('/dashboard/')) return { default: ({ label }) => React.createElement('p', null, label) };
     return require(name);
-  }, exports);
-  return renderToStaticMarkup(React.createElement(exports.default));
+  }, exports, fetcher);
+  return { states, effects, render(props) { next = 0; effects.length = 0; return exports.default(props); } };
+}
+const mainStates = (data = { entries, subjects, subject: null }, subject = null, cohort = 'premium') => {
+  const query = new URLSearchParams({ cohort, range: 'all', ...(subject ? { subject } : {}) }).toString();
+  return [{ key: `${query}&revision=0`, data }, null, [], '', 'global', '', subject, 'all', '', cohort, 0];
+};
+const html = (tree) => renderToStaticMarkup(tree);
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const response = (data, ok = true) => ({ ok, json: async () => data });
+
+function elements(tree) {
+  if (!tree || typeof tree !== 'object') return [];
+  return [tree, ...React.Children.toArray(tree.props?.children).flatMap(elements)];
 }
 
-test('table and podium render marks with percentages and never render student access codes', () => {
-  const html = render();
-  assert.match(html, /380\/400/);
-  assert.match(html, /95\.0%/);
-  assert.match(html, /English \/ 100/);
-  assert.match(html, /Physics \/ 100/);
-  assert.match(html, /95\/100/);
-  assert.match(html, /0\/100/);
-  assert.match(html, /Subject not taken/);
-  assert.doesNotMatch(html, /PRIVATE-CODE|access code|candidate or code/i);
+test('compact standings retain marks, missing vs zero subjects, podium, and no access codes', () => {
+  const page = harness(mainCode, mainStates());
+  const markup = html(page.render());
+  for (const pattern of [/380\/400/, /95\.0%/, /English \/ 100/, /Physics \/ 100/, /95\/100/, /0\/100/, /Subject not taken/, /Refresh standings/]) assert.match(markup, pattern);
+  assert.doesNotMatch(markup, /PRIVATE-CODE|access code|candidate or code/i);
+  assert.equal((markup.match(/<summary/g) || []).length, 3);
 });
 
-test('subject standings render normalized average and best marks out of 100', () => {
-  const html = render('subject:english');
-  assert.match(html, /Average score \/ 100/);
-  assert.match(html, /Best score \/ 100/);
-  assert.match(html, /95\/100/);
-  assert.doesNotMatch(html, /380\/400|Physics \/ 100|PRIVATE-CODE/);
+test('subject results render normalized average and best marks out of 100', () => {
+  const page = harness(mainCode, mainStates({ entries, subjects, subject: 'subject:english' }, 'subject:english'));
+  const markup = html(page.render());
+  assert.match(markup, /Average score \/ 100/);
+  assert.match(markup, /Best score \/ 100/);
+  assert.match(markup, /95\/100/);
+  assert.doesNotMatch(markup, /380\/400|Physics \/ 100/);
 });
 
-const attempt = (id, percentage, date, extra = {}) => submissions.normalizeAdminSubmission({
-  id, quizId: { id: 'mock', title: 'Repeated mock' },
-  quizTakerId: { id: 'student-1', name: 'Repeat Student', accountType: 'premium', accessCode: 'PRIVATE-CODE-REPEAT' },
-  score: percentage / 5, totalPoints: 20, percentage, status: 'auto-graded',
-  submittedAt: date, timeTaken: percentage === 80 ? 125 : 180,
-  questionSetSubmissions: [{ questionSetOrder: 1, questionSetId: 'english', questionSetTitle: 'English', score: percentage / 5, percentage }],
-  ...extra,
+test('the screen renders all premium rows returned by the server without reintroducing a top-50 cap', () => {
+  const all = Array.from({ length: 1205 }, (_, index) => ({ ...entries[0], id: `student-${index}`, name: `Premium Person ${index}`, rank: index + 1 }));
+  const page = harness(mainCode, mainStates({ entries: all, subjects, subject: null }));
+  const markup = html(page.render());
+  assert.match(markup, /Premium Person 1204/);
+  assert.equal((markup.match(/<summary/g) || []).length, 1205);
 });
 
-test('individual scores retain multiple attempts, dates, subject marks, and times alongside the ranked average', () => {
-  const html = render(null, [
-    attempt('first', 80, '2026-11-30T10:00:00Z'),
-    attempt('second', 95, '2026-12-01T10:00:00Z'),
-    attempt('replay', 100, '2026-12-02T10:00:00Z', { source: 'public', countsForGrade: false }),
-    attempt('unfinished', 10, '2026-12-03T10:00:00Z', { status: 'in-progress' }),
-  ].map((row) => ({ ...row, source: 'public' })), { cohort: 'public' });
-  assert.match(html, /350\/400/); // Only the two eligible scores contribute to the average.
-  assert.match(html, /View 3 attempts/);
-  assert.match(html, /320\/400/);
-  assert.match(html, /380\/400/);
-  assert.match(html, /400\/400/);
-  assert.match(html, /80\/100/);
-  assert.match(html, /Raw marks: 16\/20/);
-  assert.match(html, /2m 5s/);
-  assert.match(html, /30 Nov 2026, 11:00 \(Lagos\)/);
-  assert.match(html, /Practice replay · excluded from ranking/);
-  assert(html.indexOf('Attempt 3') < html.indexOf('Attempt 2'));
-  assert(html.indexOf('Attempt 2') < html.indexOf('Attempt 1'));
-  assert.doesNotMatch(html, /PRIVATE-CODE|40\/400/);
+test('standings use one compact request and render even while exam options are still loading', async () => {
+  const calls = [];
+  const page = harness(mainCode, [null, null, [], '', 'global', '', null, 'all', '', 'premium', 0], async (url) => {
+    calls.push(url);
+    if (url === '/api/quiz') return new Promise(() => {});
+    assert.equal(url, '/api/leaderboard?cohort=premium&range=all');
+    return response({ success: true, entries, subjects, subject: null });
+  });
+  assert.match(html(page.render()), /Loading leaderboard standings/);
+  const cleanups = page.effects.map((effect) => effect());
+  await settle();
+  assert.match(html(page.render()), /380\/400/);
+  assert.equal(calls.length, 2);
+  assert(calls.every((url) => !url.includes('/submissions')));
+  cleanups.forEach((cleanup) => cleanup());
 });
 
-test('attempt details respect exam, subject, and date filters', () => {
-  const records = [
-    attempt('english', 80, '2026-12-01T10:00:00Z'),
-    attempt('other', 65, '2026-12-01T10:00:00Z', { quizId: { id: 'other', title: 'Other exam' }, questionSetSubmissions: [
-      { questionSetOrder: 1, questionSetId: 'biology', questionSetTitle: 'Biology', score: 13, percentage: 65 },
-    ] }),
-    attempt('old', 90, '2000-01-01T10:00:00Z', { quizId: { id: 'old', title: 'Historical exam' } }),
-  ];
-  const examHtml = render(null, records, { view: 'exam', exam: 'mock' });
-  assert.match(examHtml, /View 1 attempt/);
-  assert.doesNotMatch(examHtml, /Other exam|Historical exam/);
-  const subjectHtml = render('subject:biology', records);
-  assert.match(subjectHtml, /65\/100/);
-  assert.match(subjectHtml, /View 1 attempt/);
-  assert.doesNotMatch(subjectHtml, /Repeated mock|Historical exam/);
-  const dateHtml = render(null, [records[2], attempt('now', 80, new Date().toISOString())], { range: 'day' });
-  assert.match(dateHtml, /View 1 attempt/);
-  assert.doesNotMatch(dateHtml, /Historical exam/);
+test('a stale response cannot overwrite a newer cohort and a failed request offers refresh', async () => {
+  let finish;
+  const page = harness(mainCode, [null, null, [], '', 'global', '', null, 'all', '', 'premium', 0], () => new Promise((resolve) => { finish = resolve; }));
+  page.render();
+  const cleanup = page.effects[0]();
+  cleanup();
+  finish(response({ success: true, entries, subjects, subject: null }));
+  await settle();
+  assert.equal(page.states[0], null);
+  const failed = harness(mainCode, [null, null, [], '', 'global', '', null, 'all', '', 'premium', 0], async () => response({ message: 'Please retry' }, false));
+  failed.render(); failed.effects[0](); await settle();
+  const tree = failed.render();
+  assert.match(html(tree), /Please retry/);
+  const refresh = elements(tree).find((element) => element.type === 'button' && element.props.children === 'Refresh standings');
+  assert.equal(refresh.props.disabled, false);
+  refresh.props.onClick();
+  assert.equal(failed.states[10], 1);
 });
 
-test('premium leaderboard includes every premium participant beyond rank 50 and excludes regular and public students', () => {
-  const premium = Array.from({ length: 75 }, (_, index) => attempt(`premium-${index}`, 90 - index, '2026-12-01T10:00:00Z', {
-    quizTakerId: { id: `premium-${index}`, name: `Premium Person ${index}`, accountType: 'premium' },
-  }));
-  const regular = attempt('regular', 100, '2026-12-01T10:00:00Z', { quizTakerId: { id: 'regular', name: 'Regular Person', accountType: 'regular' } });
-  const publicRow = attempt('public', 100, '2026-12-01T10:00:00Z', { source: 'public', quizTakerId: { id: 'public', name: 'Public Person', accountType: 'public' } });
-  const html = render(null, [...premium, regular, publicRow]);
-  assert.match(html, /Premium Person 74/);
-  assert.equal((html.match(/<summary/g) || []).length, 75);
-  assert.doesNotMatch(html, /Regular Person|Public Person/);
-  const searchedSubject = render('subject:english', premium);
-  assert.equal((searchedSubject.match(/<summary/g) || []).length, 75);
+const attempt = (id, percentage, submittedAt, extra = {}) => submissions.normalizeAdminSubmission({
+  id, quizId: { id: 'mock', title: 'Repeated mock' }, quizTakerId: { id: 'student-1' }, source: 'public',
+  score: percentage / 5, totalPoints: 20, percentage, status: 'auto-graded', submittedAt, timeTaken: percentage === 80 ? 125 : 180,
+  questionSetSubmissions: [{ questionSetOrder: 1, questionSetId: 'english', questionSetTitle: 'English', score: percentage / 5, percentage }], ...extra,
+});
+const attempts = [attempt('replay', 100, '2026-12-02T10:00:00Z', { countsForGrade: false }),
+  attempt('second', 95, '2026-12-01T10:00:00Z'), attempt('first', 80, '2026-11-30T10:00:00Z')];
+const attemptProps = { student: 'public:student@example.com', query: 'cohort=public&range=day&exam=mock', subject: null };
+
+test('attempt histories make no request until expanded, then pass student and scope and cache loaded scores', async () => {
+  const calls = [];
+  const component = harness(attemptCode, [false, null, '', 0], async (url) => {
+    calls.push(url); return response({ success: true, submissions: attempts });
+  });
+  const closed = component.render(attemptProps);
+  component.effects[0](); await settle();
+  assert.equal(calls.length, 0);
+  assert.doesNotMatch(html(closed), /Repeated mock/);
+  closed.props.onToggle({ currentTarget: { open: true } });
+  component.render(attemptProps); component.effects[0](); await settle();
+  assert.equal(calls.length, 1);
+  const params = new URL(calls[0], 'http://localhost').searchParams;
+  assert.equal(params.get('student'), attemptProps.student);
+  assert.equal(params.get('exam'), 'mock');
+  assert.equal(params.get('range'), 'day');
+  const markup = html(component.render(attemptProps));
+  for (const pattern of [/View 3 attempts/, /320\/400/, /380\/400/, /400\/400/, /80\/100/, /Raw marks: 16\/20/, /2m 5s/,
+    /30 Nov 2026, 11:00 \(Lagos\)/, /Practice replay · excluded from ranking/]) assert.match(markup, pattern);
+  assert(markup.indexOf('Attempt 3') < markup.indexOf('Attempt 2'));
+  component.effects[0](); await settle();
+  assert.equal(calls.length, 1);
 });
 
-test('public leaderboard caps ranked students at 50 independently of premium participants and keeps repeat attempts together', () => {
-  const publicRows = Array.from({ length: 60 }, (_, index) => attempt(`public-${index}`, 100 - index, '2026-12-01T10:00:00Z', {
-    source: 'public', quizTakerId: { id: `public-${index}`, name: `Guest Person ${index}`, accountType: 'public' },
-  }));
-  const replay = { ...publicRows[0], _id: 'guest-replay', countsForGrade: false };
-  const html = render(null, [...rows, ...publicRows.reverse(), replay], { cohort: 'public' });
-  assert.equal((html.match(/<summary/g) || []).length, 50);
-  assert.match(html, /Guest Person 49/);
-  assert.doesNotMatch(html, /Guest Person 50|Guest Person 59|Student 0/);
-  assert.match(html, /View 2 attempts/);
+test('attempt requests include the selected subject, recover from failure, and abort on cleanup', async () => {
+  let call = 0;
+  let signal;
+  const component = harness(attemptCode, [true, null, '', 0], async (url, options) => {
+    assert.equal(new URL(url, 'http://localhost').searchParams.get('subject'), 'subject:english');
+    signal = options.signal;
+    return ++call === 1 ? response({ message: 'Temporary failure' }, false) : response({ submissions: attempts });
+  });
+  const props = { ...attemptProps, subject: 'subject:english' };
+  component.render(props); component.effects[0](); await settle();
+  const tree = component.render(props);
+  assert.match(html(tree), /Temporary failure/);
+  elements(tree).find((element) => element.type === 'button').props.onClick();
+  component.render(props); const cleanup = component.effects[0](); await settle();
+  assert.match(html(component.render(props)), /100\/100/);
+  assert.doesNotMatch(html(component.render(props)), /400\/400/);
+  cleanup(); assert.equal(signal.aborted, true);
 });

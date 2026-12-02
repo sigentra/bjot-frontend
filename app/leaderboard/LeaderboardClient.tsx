@@ -1,10 +1,11 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import DashboardTableLoading from "../componets/dashboard/DashboardTableLoading";
 import DashboardContentLoading from "../componets/dashboard/DashboardContentLoading";
-import { formatExamTime, formatLeaderboardMarks, isLeaderboardSubmission, leaderboardSubjectAverages, leaderboardSubjectKey, leaderboardSubjects, matchesLeaderboardCohort, normalizeAdminQuizzes, type AdminSubmission } from '../lib/admin-submissions';
+import { formatExamTime, formatLeaderboardMarks, normalizeAdminQuizzes } from '../lib/admin-submissions';
+import type { LeaderboardData, LeaderboardEntry as Entry } from '../lib/admin-leaderboard';
+import AttemptScores from './AttemptScores';
 import {
   Award,
   ChevronUp,
@@ -19,20 +20,6 @@ interface Quiz {
   _id: string;
   settings: { title: string };
 }
-type Entry = {
-  id: string;
-  source: 'assigned' | 'public';
-  rank: number;
-  name: string;
-  subjectScores: Record<string, number>;
-  attempts: AdminSubmission[];
-  averageScore: number;
-  totalQuizzes: number;
-  totalPoints: number;
-  averageTimeTaken?: number;
-  examTimes: { id: string; title: string; seconds?: number }[];
-  subject?: { best: number; average: number; attempts: number };
-};
 
 const nameOf = (value: string) =>
   value
@@ -55,161 +42,57 @@ const scoreStyle = (score: number) =>
       : "bg-[#fff0e3] text-[#a4440a]";
 
 export default function LeaderboardClient() {
-  const [loading, setLoading] = useState(true);
-  const [submissions, setSubmissions] = useState<AdminSubmission[]>([]);
-  const [error, setError] = useState('');
+  const [result, setResult] = useState<{ key: string; data: LeaderboardData } | null>(null);
+  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
+  const [quizError, setQuizError] = useState('');
   const [view, setView] = useState<"global" | "exam">("global");
   const [exam, setExam] = useState("");
   const [selectedSubject, setSubject] = useState<string | null>(null);
   const [range, setRange] = useState("all");
   const [search, setSearch] = useState("");
   const [cohort, setCohort] = useState<'premium' | 'public'>('premium');
+  const [revision, setRevision] = useState(0);
+  const query = new URLSearchParams({ cohort, range, ...(view === 'exam' && exam ? { exam } : {}),
+    ...(selectedSubject ? { subject: selectedSubject } : {}) }).toString();
+  const requestKey = `${query}&revision=${revision}`;
+  const data = result?.key === requestKey ? result.data : null;
+  const error = failure?.key === requestKey ? failure.message : '';
+  const loading = !data && !error;
+  const entries = data?.entries || [];
+  const subjects = data?.subjects || [];
+  const subject = data ? data.subject : selectedSubject;
 
   useEffect(() => {
-    let active = true;
-    let inFlight = false;
-    const refresh = async () => {
-      if (inFlight) return;
-      inFlight = true;
+    const controller = new AbortController();
+    void (async () => {
       try {
-        const [submissionResponse, quizResponse] = await Promise.all([
-          fetch('/api/submissions', { cache: 'no-store' }), fetch('/api/quiz', { cache: 'no-store' }),
-        ]);
-        const [submissionData, quizData] = await Promise.all([
-          submissionResponse.json(),
-          quizResponse.json(),
-        ]);
-        if (!submissionResponse.ok || submissionData.success === false) throw new Error(submissionData.message || 'Unable to load submissions');
-        if (!quizResponse.ok || quizData.success === false) throw new Error(quizData.message || 'Unable to load exams');
-        if (!active) return;
-        const records: AdminSubmission[] = submissionData.submissions || [];
-        const exams = new Map(normalizeAdminQuizzes(quizData.quizzes || []).map((quiz) => [quiz._id, quiz]));
-        records.forEach((submission) => exams.set(submission.quizId._id, submission.quizId));
-        setSubmissions(records);
-        setQuizzes([...exams.values()]);
-        setError('');
+        const response = await fetch(`/api/leaderboard?${query}`, { cache: 'no-store', signal: controller.signal });
+        const data = await response.json();
+        if (!response.ok || data.success === false || !Array.isArray(data.entries) || !Array.isArray(data.subjects)) throw new Error(data.message || 'Unable to load standings');
+        if (!controller.signal.aborted) { setResult({ key: requestKey, data }); setFailure(null); }
       } catch (reason) {
-        if (active) setError(reason instanceof Error ? reason.message : 'Unable to load standings');
-      } finally {
-        inFlight = false;
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setFailure({ key: requestKey, message: reason instanceof Error ? reason.message : 'Unable to load standings' });
       }
-    };
-    void refresh();
-    const interval = window.setInterval(() => void refresh(), 30000);
-    window.addEventListener('focus', refresh);
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-      window.removeEventListener('focus', refresh);
-    };
+    })();
+    return () => controller.abort();
+  }, [query, requestKey]);
+
+  // Exam options must never hold up the standings request.
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch('/api/quiz', { cache: 'no-store', signal: controller.signal });
+        const data = await response.json();
+        if (!response.ok || data.success === false) throw new Error('Unable to load exam options');
+        if (!controller.signal.aborted) setQuizzes(normalizeAdminQuizzes(data.quizzes || []));
+      } catch {
+        if (!controller.signal.aborted) setQuizError('Exam options could not be loaded. Refresh the page to retry.');
+      }
+    })();
+    return () => controller.abort();
   }, []);
-
-  const scopedAttempts = useMemo(() => {
-    const completed = submissions.filter((submission) => matchesLeaderboardCohort(submission, cohort) && submission.status !== 'in-progress' && submission.totalPoints > 0);
-    let list =
-      view === "exam" && exam
-        ? completed.filter((item) => item.quizId?._id === exam)
-        : completed;
-    if (range !== "all") {
-      const since = new Date();
-      since.setDate(
-        since.getDate() - ({ day: 1, week: 7, month: 30 }[range] || 0),
-      );
-      list = list.filter((item) => new Date(item.submittedAt) >= since);
-    }
-    return list;
-  }, [submissions, view, exam, range, cohort]);
-
-  const scopedSubmissions = useMemo(() => scopedAttempts.filter(isLeaderboardSubmission), [scopedAttempts]);
-
-  const subjects = useMemo(() => leaderboardSubjects(scopedSubmissions), [scopedSubmissions]);
-  const subject = subjects.some((item) => item.id === selectedSubject) ? selectedSubject : null;
-
-  const attemptsByStudent = useMemo(() => {
-    const people = new Map<string, AdminSubmission[]>();
-    for (const attempt of scopedAttempts) {
-      if (subject !== null && !attempt.questionSetSubmissions?.some((set) => leaderboardSubjectKey(set, attempt.quizId._id) === subject)) continue;
-      const studentId = attempt.quizTakerId._id;
-      if (!people.has(studentId)) people.set(studentId, []);
-      people.get(studentId)!.push(attempt);
-    }
-    for (const attempts of people.values()) attempts.sort((a, b) =>
-      (Date.parse(b.submittedAt) || 0) - (Date.parse(a.submittedAt) || 0) || a._id.localeCompare(b._id));
-    return people;
-  }, [scopedAttempts, subject]);
-
-  const entries = useMemo<Entry[]>(() => {
-    const people = new Map<string, any>();
-    scopedSubmissions.forEach((item) => {
-      if (!item.quizTakerId?._id || !item.totalPoints) return;
-      const taker = item.quizTakerId;
-      if (!people.has(taker._id))
-        people.set(taker._id, {
-          id: taker._id,
-          source: item.source,
-          name: taker.name || taker.email || "Candidate",
-          total: 0,
-          count: 0,
-          points: 0,
-          subjects: [],
-          submissions: [],
-          examTimes: [],
-        });
-      const candidate = people.get(taker._id);
-      candidate.submissions.push(item);
-      candidate.total += item.percentage || 0;
-      candidate.count += 1;
-      candidate.points += Math.round((item.score / item.totalPoints) * 400);
-      const data =
-        subject === null
-          ? undefined
-          : item.questionSetSubmissions?.find(
-              (set) => leaderboardSubjectKey(set, item.quizId._id) === subject,
-            );
-      if (data) candidate.subjects.push(data);
-      if (subject === null || data) candidate.examTimes.push({
-        id: item._id, title: item.quizId.settings.title, seconds: item.timeTaken,
-      });
-    });
-    return Array.from(people.values())
-      .map((candidate): Omit<Entry, "rank"> => {
-        const times: number[] = candidate.examTimes.flatMap((exam: Entry['examTimes'][number]) =>
-          exam.seconds === undefined ? [] : [exam.seconds]);
-        const item: Omit<Entry, "rank"> = {
-          id: candidate.id,
-          source: candidate.source,
-          name: candidate.name,
-          subjectScores: leaderboardSubjectAverages(candidate.submissions),
-          attempts: attemptsByStudent.get(candidate.id) || [],
-          averageScore: candidate.total / candidate.count,
-          totalQuizzes: candidate.count,
-          totalPoints: candidate.points,
-          averageTimeTaken: times.length ? times.reduce((sum, seconds) => sum + seconds, 0) / times.length : undefined,
-          examTimes: candidate.examTimes,
-        };
-        if (subject !== null && candidate.subjects.length)
-          item.subject = {
-            best: Math.max(...candidate.subjects.map((set: any) => set.percentage)),
-            average:
-              candidate.subjects.reduce(
-                (total: number, set: any) => total + set.percentage,
-                0,
-              ) / candidate.subjects.length,
-            attempts: candidate.subjects.length,
-          };
-        return item;
-      })
-      .filter((item) => subject === null || item.subject)
-      .sort((a, b) =>
-        subject === null
-          ? b.averageScore - a.averageScore
-          : (b.subject?.best || 0) - (a.subject?.best || 0),
-      )
-      .slice(0, cohort === 'public' ? 50 : undefined)
-      .map((item, index) => ({ ...item, rank: index + 1 }));
-  }, [scopedSubmissions, subject, attemptsByStudent, cohort]);
 
   const visible = entries.filter(
     (item) =>
@@ -232,6 +115,9 @@ export default function LeaderboardClient() {
               mock participants, across examinations and subjects.
             </p>
           </div>
+          <div className="flex items-center gap-2">
+          <button type="button" onClick={() => setRevision((value) => value + 1)} disabled={loading}
+            className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-[#004b37] disabled:opacity-50">Refresh standings</button>
           <button
             onClick={() => window.print()}
             disabled={loading}
@@ -239,8 +125,10 @@ export default function LeaderboardClient() {
           >
             <Download className="h-4 w-4" /> Export standings
           </button>
+          </div>
         </header>
 
+        {view === 'exam' && quizError && <p role="alert" className="mb-4 text-sm text-orange-800">{quizError}</p>}
         {error && <p role="alert" className="mb-4 rounded-lg bg-orange-50 p-4 text-sm text-orange-800">{error}</p>}
 
         <section className="mb-4 rounded-xl border border-[#e5ebe8] bg-white p-2 shadow-sm">
@@ -455,11 +343,11 @@ export default function LeaderboardClient() {
                           : item.totalQuizzes}
                       </td>
                       <td className="px-4 py-3.5 align-top">
-                        <AttemptScores attempts={item.attempts} subject={subject} />
+                        <AttemptScores key={`${requestKey}:${item.id}`} student={item.id} query={query} subject={subject} />
                       </td>
                       <td className="px-4 py-3.5 text-sm text-slate-700">
                         <p className="whitespace-nowrap font-semibold">{formatExamTime(item.averageTimeTaken)}</p>
-                        {item.examTimes.length > 1 && <>
+                        {item.timeCount > 1 && <>
                           <p className="mt-0.5 text-[10px] text-slate-500">Average exam time</p>
                         </>}
                       </td>
@@ -491,38 +379,6 @@ export default function LeaderboardClient() {
   );
 }
 
-function AttemptScores({ attempts, subject }: { attempts: AdminSubmission[]; subject: string | null }) {
-  return (
-    <details className="min-w-[230px] text-xs">
-      <summary className="cursor-pointer font-semibold text-[#004b37]">
-        View {attempts.length} attempt{attempts.length === 1 ? '' : 's'}
-      </summary>
-      <ol className="mt-3 space-y-3" aria-label="Individual attempt scores">
-        {attempts.map((attempt, index) => {
-          const subjectScores = (attempt.questionSetSubmissions || []).filter((set) => subject === null || leaderboardSubjectKey(set, attempt.quizId._id) === subject);
-          const percentage = subject === null ? attempt.percentage : subjectScores[0]?.percentage ?? 0;
-          const submittedAt = Date.parse(attempt.submittedAt);
-          return <li key={attempt._id} className="rounded-lg border border-[#dce5df] bg-[#f9fbfa] p-3">
-            <p className="font-bold text-[#14251e]">Attempt {attempts.length - index} · {attempt.quizId.settings.title}</p>
-            <p className="mt-1 text-[11px] text-slate-500">
-              {Number.isFinite(submittedAt) ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Lagos' }).format(submittedAt) + ' (Lagos)' : 'Submission date unavailable'}
-            </p>
-            <p className="mt-2 font-bold text-[#004b37]">{formatLeaderboardMarks(percentage, subject === null ? 400 : 100)} · {percentage.toFixed(1)}%</p>
-            {subject === null && <p className="mt-1 text-[11px] text-slate-500">Raw marks: {attempt.score}/{attempt.totalPoints}</p>}
-            <dl className="mt-2 space-y-1">
-              {subjectScores.map((set) => <div key={leaderboardSubjectKey(set, attempt.quizId._id)} className="flex justify-between gap-3">
-                <dt className="text-slate-500">{set.questionSetTitle || 'Unknown subject'}</dt>
-                <dd className="font-semibold text-slate-700">{formatLeaderboardMarks(set.percentage, 100)}</dd>
-              </div>)}
-            </dl>
-            <p className="mt-2 text-slate-500">Time taken: {formatExamTime(attempt.timeTaken)}</p>
-            {!isLeaderboardSubmission(attempt) && <p className="mt-2 font-medium text-[#a4440a]">Practice replay · excluded from ranking</p>}
-          </li>;
-        })}
-      </ol>
-    </details>
-  );
-}
 
 function Metric({
   label,
@@ -616,7 +472,7 @@ function Podium({
                 {(subject !== null ? item.subject?.best || 0 : item.averageScore).toFixed(1)}%{subject !== null ? ' · Best score' : ' · Average score'}
               </p>
               <p className="mt-1 text-[10px] text-slate-500">
-                {item.examTimes.length > 1 ? 'Avg. exam time' : 'Exam time'}: {formatExamTime(item.averageTimeTaken)}
+                {item.timeCount > 1 ? 'Avg. exam time' : 'Exam time'}: {formatExamTime(item.averageTimeTaken)}
               </p>
             </div>
             <div
