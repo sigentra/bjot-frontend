@@ -14,14 +14,14 @@ const compiled = ts.transpileModule(source, { compilerOptions: {
 } }).outputText;
 const rows = [95, 90, 0].map((percentage, index) => submissions.normalizeAdminSubmission({
   id: `attempt-${index}`, quizId: { id: 'mock', title: 'Test mock' },
-  quizTakerId: { id: `student-${index}`, name: `Student ${index}`, accessCode: `PRIVATE-CODE-${index}` },
+  quizTakerId: { id: `student-${index}`, name: `Student ${index}`, accountType: 'premium', accessCode: `PRIVATE-CODE-${index}` },
   score: percentage, totalPoints: 100, percentage, status: 'auto-graded',
   questionSetSubmissions: [{ questionSetOrder: 1, questionSetId: 'english', questionSetTitle: 'English', score: percentage / 5, percentage },
     ...(index === 0 ? [{ questionSetOrder: 2, questionSetId: 'physics', questionSetTitle: 'Physics', score: 0, percentage: 0 }] : [])],
 }));
 
-function render(selectedSubject = null, records = rows, { view = 'global', exam = '', range = 'all' } = {}) {
-  const states = [false, records, '', [], view, exam, selectedSubject, range, ''];
+function render(selectedSubject = null, records = rows, { view = 'global', exam = '', range = 'all', cohort = 'premium' } = {}) {
+  const states = [false, records, '', [], view, exam, selectedSubject, range, '', cohort];
   let next = 0;
   const exports = {};
   new Function('require', 'exports', compiled)((name) => {
@@ -55,7 +55,7 @@ test('subject standings render normalized average and best marks out of 100', ()
 
 const attempt = (id, percentage, date, extra = {}) => submissions.normalizeAdminSubmission({
   id, quizId: { id: 'mock', title: 'Repeated mock' },
-  quizTakerId: { id: 'student-1', name: 'Repeat Student', accessCode: 'PRIVATE-CODE-REPEAT' },
+  quizTakerId: { id: 'student-1', name: 'Repeat Student', accountType: 'premium', accessCode: 'PRIVATE-CODE-REPEAT' },
   score: percentage / 5, totalPoints: 20, percentage, status: 'auto-graded',
   submittedAt: date, timeTaken: percentage === 80 ? 125 : 180,
   questionSetSubmissions: [{ questionSetOrder: 1, questionSetId: 'english', questionSetTitle: 'English', score: percentage / 5, percentage }],
@@ -68,7 +68,7 @@ test('individual scores retain multiple attempts, dates, subject marks, and time
     attempt('second', 95, '2026-12-01T10:00:00Z'),
     attempt('replay', 100, '2026-12-02T10:00:00Z', { source: 'public', countsForGrade: false }),
     attempt('unfinished', 10, '2026-12-03T10:00:00Z', { status: 'in-progress' }),
-  ]);
+  ].map((row) => ({ ...row, source: 'public' })), { cohort: 'public' });
   assert.match(html, /350\/400/); // Only the two eligible scores contribute to the average.
   assert.match(html, /View 3 attempts/);
   assert.match(html, /320\/400/);
@@ -102,4 +102,30 @@ test('attempt details respect exam, subject, and date filters', () => {
   const dateHtml = render(null, [records[2], attempt('now', 80, new Date().toISOString())], { range: 'day' });
   assert.match(dateHtml, /View 1 attempt/);
   assert.doesNotMatch(dateHtml, /Historical exam/);
+});
+
+test('premium leaderboard includes every premium participant beyond rank 50 and excludes regular and public students', () => {
+  const premium = Array.from({ length: 75 }, (_, index) => attempt(`premium-${index}`, 90 - index, '2026-12-01T10:00:00Z', {
+    quizTakerId: { id: `premium-${index}`, name: `Premium Person ${index}`, accountType: 'premium' },
+  }));
+  const regular = attempt('regular', 100, '2026-12-01T10:00:00Z', { quizTakerId: { id: 'regular', name: 'Regular Person', accountType: 'regular' } });
+  const publicRow = attempt('public', 100, '2026-12-01T10:00:00Z', { source: 'public', quizTakerId: { id: 'public', name: 'Public Person', accountType: 'public' } });
+  const html = render(null, [...premium, regular, publicRow]);
+  assert.match(html, /Premium Person 74/);
+  assert.equal((html.match(/<summary/g) || []).length, 75);
+  assert.doesNotMatch(html, /Regular Person|Public Person/);
+  const searchedSubject = render('subject:english', premium);
+  assert.equal((searchedSubject.match(/<summary/g) || []).length, 75);
+});
+
+test('public leaderboard caps ranked students at 50 independently of premium participants and keeps repeat attempts together', () => {
+  const publicRows = Array.from({ length: 60 }, (_, index) => attempt(`public-${index}`, 100 - index, '2026-12-01T10:00:00Z', {
+    source: 'public', quizTakerId: { id: `public-${index}`, name: `Guest Person ${index}`, accountType: 'public' },
+  }));
+  const replay = { ...publicRows[0], _id: 'guest-replay', countsForGrade: false };
+  const html = render(null, [...rows, ...publicRows.reverse(), replay], { cohort: 'public' });
+  assert.equal((html.match(/<summary/g) || []).length, 50);
+  assert.match(html, /Guest Person 49/);
+  assert.doesNotMatch(html, /Guest Person 50|Guest Person 59|Student 0/);
+  assert.match(html, /View 2 attempts/);
 });

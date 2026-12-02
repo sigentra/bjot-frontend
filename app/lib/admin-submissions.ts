@@ -1,12 +1,12 @@
 type QuizReference = { id?: string; _id?: string; title?: string; settings?: { title: string } };
-type StudentReference = { id?: string; _id?: string; name?: string; email?: string; accessCode?: string | null };
+type StudentReference = { id?: string; _id?: string; name?: string; email?: string; accessCode?: string | null; accountType?: string };
 type SubjectScore = { questionSetOrder: number; questionSetId?: string | null; questionSetTitle?: string | null;
   submittedAt: string; score: number; percentage: number };
 
 export interface AdminSubmission {
   _id: string;
   quizId: { _id: string; settings: { title: string } };
-  quizTakerId: { _id: string; name?: string; email?: string; accessCode: string };
+  quizTakerId: { _id: string; name?: string; email?: string; accessCode: string; accountType?: string };
   source: 'assigned' | 'public';
   countsForGrade: boolean;
   status: string;
@@ -40,7 +40,7 @@ export function normalizeAdminSubmission(value: RawSubmission): AdminSubmission 
     quizId: { _id: quiz?._id || quiz?.id || (typeof value.quizId === 'string' ? value.quizId : ''),
       settings: { title: quiz?.settings?.title || quiz?.title || 'Untitled exam' } },
     quizTakerId: { _id: student?._id || student?.id || (typeof value.quizTakerId === 'string' ? value.quizTakerId : ''),
-      name: student?.name, email: student?.email, accessCode: student?.accessCode || '' },
+      name: student?.name, email: student?.email, accessCode: student?.accessCode || '', accountType: student?.accountType },
     source: value.source || 'assigned',
     countsForGrade: value.countsForGrade !== false && value.status !== 'in-progress',
     status: value.status || '',
@@ -70,6 +70,11 @@ export function normalizeAdminQuizzes(values: QuizReference[]) {
 
 export function isLeaderboardSubmission(submission: AdminSubmission): boolean {
   return submission.countsForGrade && submission.status !== 'in-progress';
+}
+
+export function matchesLeaderboardCohort(submission: AdminSubmission, cohort: 'premium' | 'public'): boolean {
+  return cohort === 'public' ? submission.source === 'public'
+    : submission.source === 'assigned' && submission.quizTakerId.accountType === 'premium';
 }
 
 export function leaderboardSubjectKey(subject: SubjectScore, quizId: string): string {

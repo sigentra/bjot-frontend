@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useState } from "react";
 import DashboardTableLoading from "../componets/dashboard/DashboardTableLoading";
 import DashboardContentLoading from "../componets/dashboard/DashboardContentLoading";
-import { formatExamTime, formatLeaderboardMarks, isLeaderboardSubmission, leaderboardSubjectAverages, leaderboardSubjectKey, leaderboardSubjects, normalizeAdminQuizzes, type AdminSubmission } from '../lib/admin-submissions';
+import { formatExamTime, formatLeaderboardMarks, isLeaderboardSubmission, leaderboardSubjectAverages, leaderboardSubjectKey, leaderboardSubjects, matchesLeaderboardCohort, normalizeAdminQuizzes, type AdminSubmission } from '../lib/admin-submissions';
 import {
   Award,
   ChevronUp,
@@ -64,6 +64,7 @@ export default function LeaderboardClient() {
   const [selectedSubject, setSubject] = useState<string | null>(null);
   const [range, setRange] = useState("all");
   const [search, setSearch] = useState("");
+  const [cohort, setCohort] = useState<'premium' | 'public'>('premium');
 
   useEffect(() => {
     let active = true;
@@ -106,7 +107,7 @@ export default function LeaderboardClient() {
   }, []);
 
   const scopedAttempts = useMemo(() => {
-    const completed = submissions.filter((submission) => submission.status !== 'in-progress' && submission.totalPoints > 0);
+    const completed = submissions.filter((submission) => matchesLeaderboardCohort(submission, cohort) && submission.status !== 'in-progress' && submission.totalPoints > 0);
     let list =
       view === "exam" && exam
         ? completed.filter((item) => item.quizId?._id === exam)
@@ -119,7 +120,7 @@ export default function LeaderboardClient() {
       list = list.filter((item) => new Date(item.submittedAt) >= since);
     }
     return list;
-  }, [submissions, view, exam, range]);
+  }, [submissions, view, exam, range, cohort]);
 
   const scopedSubmissions = useMemo(() => scopedAttempts.filter(isLeaderboardSubmission), [scopedAttempts]);
 
@@ -206,9 +207,9 @@ export default function LeaderboardClient() {
           ? b.averageScore - a.averageScore
           : (b.subject?.best || 0) - (a.subject?.best || 0),
       )
-      .slice(0, 50)
+      .slice(0, cohort === 'public' ? 50 : undefined)
       .map((item, index) => ({ ...item, rank: index + 1 }));
-  }, [scopedSubmissions, subject, attemptsByStudent]);
+  }, [scopedSubmissions, subject, attemptsByStudent, cohort]);
 
   const visible = entries.filter(
     (item) =>
@@ -227,8 +228,8 @@ export default function LeaderboardClient() {
               Leaderboard &amp; Standings
             </h1>
             <p className="mt-1 text-sm text-slate-500">
-              Monitor assigned and public mock results across examinations
-              and subject clusters.
+              View every premium student’s mock results, or the top 50 public
+              mock participants, across examinations and subjects.
             </p>
           </div>
           <button
@@ -243,6 +244,15 @@ export default function LeaderboardClient() {
         {error && <p role="alert" className="mb-4 rounded-lg bg-orange-50 p-4 text-sm text-orange-800">{error}</p>}
 
         <section className="mb-4 rounded-xl border border-[#e5ebe8] bg-white p-2 shadow-sm">
+          <div className="mb-3 flex flex-wrap gap-2 border-b border-slate-100 pb-3" role="group" aria-label="Leaderboard participants">
+            {(['premium', 'public'] as const).map((group) => <button
+              key={group}
+              type="button"
+              aria-pressed={cohort === group}
+              onClick={() => { setCohort(group); setSubject(null); setSearch(''); }}
+              className={`rounded-lg px-4 py-2 text-sm font-bold ${cohort === group ? 'bg-[#004b37] text-white' : 'bg-[#f5f7f6] text-slate-600'}`}
+            >{group === 'premium' ? 'Premium students · All participants' : 'Public mocks · Top 50'}</button>)}
+          </div>
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap gap-1">
               <button
@@ -316,7 +326,7 @@ export default function LeaderboardClient() {
           <Metric
             label="Tracked candidates"
             value={loading ? "—" : entries.length.toLocaleString()}
-            detail="Eligible for current view"
+            detail={cohort === 'premium' ? 'All premium participants in this view' : 'Top 50 public participants in this view'}
             icon={<Trophy className="h-4 w-4" />}
           />
           <Metric
@@ -421,7 +431,7 @@ export default function LeaderboardClient() {
                               {nameOf(item.name)}
                             </p>
                             <p className="text-[11px] text-slate-500">
-                              {item.source === 'public' ? 'Public mock' : 'Assigned mock'}
+                              {item.source === 'public' ? 'Public mock' : 'Premium student'}
                             </p>
                           </div>
                         </div>
@@ -595,7 +605,7 @@ function Podium({
                 {nameOf(item.name)}
               </p>
               <p className="mt-1 text-[10px] text-slate-500">
-                {item.source === 'public' ? 'Public mock' : 'Assigned mock'}
+                {item.source === 'public' ? 'Public mock' : 'Premium student'}
               </p>
               <p className="mt-2 text-lg font-bold text-[#004b37]">
                 {subject !== null

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AdminSubmissionsError, fetchAllAdminSubmissions, formatExamTime, formatLeaderboardMarks, isLeaderboardSubmission, leaderboardSubjectAverages, leaderboardSubjectKey, leaderboardSubjects, normalizeAdminQuizzes, normalizeAdminSubmission } from '../app/lib/admin-submissions.ts';
+import { AdminSubmissionsError, fetchAllAdminSubmissions, formatExamTime, formatLeaderboardMarks, isLeaderboardSubmission, leaderboardSubjectAverages, leaderboardSubjectKey, leaderboardSubjects, matchesLeaderboardCohort, normalizeAdminQuizzes, normalizeAdminSubmission } from '../app/lib/admin-submissions.ts';
 
 const assigned = { id: 'submission-1', quizId: 'quiz-1', quiz: { id: 'quiz-1', title: 'Assigned mock' },
   quizTakerId: 'student-1', quizTaker: { id: 'student-1', name: 'Student', accessCode: 'ABC123456' },
@@ -122,4 +122,18 @@ test('subject columns average normalized marks across exams, keep zero scores, a
   assert.deepEqual(scores, { 'subject:english': 92.5, 'subject:physics': 0, 'subject:biology': 100 });
   assert.equal(formatLeaderboardMarks(scores['subject:english'], 100), '92.5/100');
   assert.equal(scores['subject:chemistry'], undefined);
+});
+
+test('normalization preserves account types and premium membership is never inferred from an access code', () => {
+  for (const accountType of ['premium', 'regular', undefined]) {
+    const row = normalizeAdminSubmission({ ...assigned, quizTaker: { ...assigned.quizTaker, accountType } });
+    assert.equal(row.quizTakerId.accountType, accountType);
+    assert.equal(matchesLeaderboardCohort(row, 'premium'), accountType === 'premium');
+    assert.equal(matchesLeaderboardCohort(row, 'public'), false);
+  }
+  const publicRow = normalizeAdminSubmission({ ...publicAttempt, quizTaker: { ...publicAttempt.quizTaker, accountType: 'premium' } });
+  assert.equal(matchesLeaderboardCohort(publicRow, 'premium'), false);
+  assert.equal(matchesLeaderboardCohort(publicRow, 'public'), true);
+  const legacy = normalizeAdminSubmission({ _id: 'legacy', quizTakerId: { _id: 'old-student', accountType: 'premium' } });
+  assert.equal(matchesLeaderboardCohort(legacy, 'premium'), true);
 });
