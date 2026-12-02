@@ -27,6 +27,7 @@ import { expiryLabel, jambPracticeAccess, matchesPlanFilter, membershipChoice, m
 import PlanFields from './PlanFields';
 import PlanSummary from './PlanSummary';
 import StudentPlanEditor from './StudentPlanEditor';
+import { fetchAllQuizTakers } from '../lib/admin-students';
 
 interface QuestionSet {
   _id: string;
@@ -81,6 +82,9 @@ export default function QuizTakersClient() {
 
   // Data States — start empty, populated on mount
   const [isPageLoading, setIsPageLoading] = useState(true);
+  const [loadProgress, setLoadProgress] = useState<{ loaded: number; total: number } | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [directoryLoaded, setDirectoryLoaded] = useState(false);
   const [selectedTakers, setSelectedTakers] = useState<string[]>([]);
   const [quizTakers, setQuizTakers] = useState<QuizTaker[]>([]);
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
@@ -128,22 +132,23 @@ export default function QuizTakersClient() {
 
   // ─── Load all data on mount ───────────────────────────────────────────────
   useEffect(() => {
+    const controller = new AbortController();
     const loadData = async () => {
       try {
         setIsPageLoading(true);
-        const [takersRes, quizzesRes, setsRes] = await Promise.all([
-          fetch("/api/quiz-takers"),
-          fetch("/api/quiz"),
-          fetch("/api/questionset"),
+        setError(null);
+        setLoadProgress(null);
+        const [takersData, quizzesRes, setsRes] = await Promise.all([
+          fetchAllQuizTakers<QuizTaker>({ signal: controller.signal, onProgress: (loaded, total) => setLoadProgress({ loaded, total }) }),
+          fetch("/api/quiz", { signal: controller.signal }),
+          fetch("/api/questionset", { signal: controller.signal }),
         ]);
 
-        const [takersData, quizzesData, setsData] = await Promise.all([
-          takersRes.json(),
+        const [quizzesData, setsData] = await Promise.all([
           quizzesRes.json(),
           setsRes.json(),
         ]);
 
-        if (!takersRes.ok) throw new Error(takersData.message || 'Failed to load quiz takers');
         if (!quizzesRes.ok) throw new Error(quizzesData.message || 'Failed to load quizzes');
         if (!setsRes.ok) throw new Error(setsData.message || 'Failed to load question sets');
 
@@ -151,16 +156,19 @@ export default function QuizTakersClient() {
         setProMaxExpiresAt(takersData.subscriptionOptions?.proMaxExpiresAt || null);
         setQuizzes(quizzesData.quizzes || []);
         setQuestionSets(setsData.questionSets || []);
+        setDirectoryLoaded(true);
       } catch (err) {
+        if (controller.signal.aborted) return;
         console.error("Failed to load page data:", err);
         setError(err instanceof Error ? err.message : 'Failed to load quiz takers');
       } finally {
-        setIsPageLoading(false);
+        if (!controller.signal.aborted) setIsPageLoading(false);
       }
     };
 
     loadData();
-  }, []);
+    return () => controller.abort();
+  }, [loadAttempt]);
 
   // ─── Memos ────────────────────────────────────────────────────────────────
 
@@ -458,10 +466,20 @@ export default function QuizTakersClient() {
   };
 
   const refreshQuizTakers = async () => {
-    const res = await fetch("/api/quiz-takers");
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || 'Failed to refresh quiz takers');
-    setQuizTakers(data.quizTakers || []);
+    setIsPageLoading(true);
+    setLoadProgress(null);
+    setError(null);
+    try {
+      const data = await fetchAllQuizTakers<QuizTaker>({ onProgress: (loaded, total) => setLoadProgress({ loaded, total }) });
+      setQuizTakers(data.quizTakers);
+      setProMaxExpiresAt(data.subscriptionOptions?.proMaxExpiresAt || null);
+      setDirectoryLoaded(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to refresh students');
+      throw err;
+    } finally {
+      setIsPageLoading(false);
+    }
   };
 
   // ─── Handlers ─────────────────────────────────────────────────────────────
@@ -734,6 +752,7 @@ export default function QuizTakersClient() {
       Date.now() - new Date(t.createdAt).getTime() < 7 * 24 * 60 * 60 * 1000,
   ).length;
   const displayCount = (count: number) => isPageLoading ? "—" : count.toLocaleString();
+  const loadingLabel = loadProgress ? `Loading students… ${loadProgress.loaded.toLocaleString()} of ${loadProgress.total.toLocaleString()}` : 'Loading students…';
 
   // ─── Main render ───────────────────────────────────────────────────────────
   return (
@@ -743,6 +762,7 @@ export default function QuizTakersClient() {
           <div className="mx-auto mt-4 max-w-[1760px] px-4 sm:px-5 xl:px-5">
             <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
               {error}
+              <button type="button" onClick={() => setLoadAttempt((attempt) => attempt + 1)} className="ml-3 font-semibold underline">Reload students</button>
             </div>
           </div>
         )}
@@ -772,7 +792,7 @@ export default function QuizTakersClient() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={handleExportCsv}
-                    disabled={isPageLoading}
+                    disabled={isPageLoading || !directoryLoaded}
                     className="inline-flex items-center gap-2 rounded-lg bg-white/10 px-3 py-2 text-xs font-semibold hover:bg-white/15 disabled:opacity-50"
                   >
                     <Download className="h-4 w-4 text-[#f7aa34]" />
@@ -1072,7 +1092,7 @@ export default function QuizTakersClient() {
 
               {/* Results Count */}
               <div className="flex flex-col gap-3 px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
-                {isPageLoading ? <p className="text-xs text-gray-600">Loading students…</p> : <p className="text-xs text-gray-600">
+                {isPageLoading ? <p role="status" className="text-xs text-gray-600">{loadingLabel}</p> : <p className="text-xs text-gray-600">
                   Showing{" "}
                   <span className="font-semibold">
                     {Math.min(
@@ -1134,7 +1154,7 @@ export default function QuizTakersClient() {
 
             {/* Candidate directory */}
             <div aria-busy={isPageLoading} className="overflow-hidden rounded-xl border border-[#e6eceb] bg-white shadow-sm">
-              {isPageLoading ? <DashboardTableLoading label="Loading students" /> : <>
+              {isPageLoading ? <DashboardTableLoading label={loadingLabel} /> : <>
               {/* Desktop Table View */}
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full min-w-[1060px]">
